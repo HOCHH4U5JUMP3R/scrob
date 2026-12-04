@@ -5999,9 +5999,9 @@ _ARTWORK_MIME_TYPES = {
 
 def _detect_artwork_extension(data: bytes) -> str | None:
     """Identify supported image formats from their file signatures."""
-    if data.startswith(b"\\xff\\xd8\\xff"):
+    if data.startswith(b"\xff\xd8\xff"):
         return "jpg"
-    if data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
