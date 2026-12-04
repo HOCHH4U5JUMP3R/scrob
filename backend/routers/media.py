@@ -5352,6 +5352,267 @@ async def report_session(
     return {"ok": True}
 
 
+
+from fastapi.responses import FileResponse, RedirectResponse
+from jose import jwt, JWTError
+from core.security import ALGORITHM
+from core.config import settings
+
+_ARTWORK_MIME_TYPES = {
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+}
+
+
+def _detect_artwork_extension(data: bytes) -> str | None:
+    """Identify supported image formats from their file signatures."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _store_artwork(data: bytes, prefix: str) -> str:
+    """Atomically persist artwork under DATA_DIR so it survives restarts and source deletion."""
+    extension = _detect_artwork_extension(data)
+    if not extension:
+        raise ValueError("Unsupported artwork image")
+    artwork_dir = settings.data_dir / "artwork"
+    artwork_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{prefix}-{uuid.uuid4().hex}.{extension}"
+    destination = artwork_dir / filename
+    temporary = artwork_dir / f".{filename}.tmp"
+    temporary.write_bytes(data)
+    temporary.replace(destination)
+    return f"/media/artwork/{filename}"
+
+
+async def verify_image_token(request: Request, db: AsyncSession = Depends(get_db)) -> int | None:
+    credentials_exception = HTTPException(
+        status_code=401,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    token = None
+    auth = request.headers.get("Authorization")
+    if auth and auth.startswith("Bearer "):
+        token = auth.split(" ")[1]
+    else:
+        token = request.query_params.get("token")
+        if not token:
+            cookie_str = request.headers.get("Cookie") or ""
+            match = re.search(r"(?:^|;\s*)token=([^;]+)", cookie_str)
+            if match:
+                token = urllib.parse.unquote(match.group(1))
+
+    if not token:
+        # Poster/backdrop images carry no per-user data (just a TMDB path), so
+        # once the admin opts into anonymous browsing, letting those pages
+        # load images without a session is safe too.
+        gs = await _get_global_settings(db)
+        if gs and gs.enable_logged_out_navigation:
+            return None
+        raise credentials_exception
+
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+        if payload.get("type") == "2fa_pending":
+            raise credentials_exception
+        user_id: int = int(payload.get("sub"))
+        return user_id
+    except (JWTError, ValueError):
+        raise credentials_exception
+
+
+@router.get("/jellyfin-image/{connection_id}/{item_id}")
+async def jellyfin_image(connection_id: int, item_id: str, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Older Scrob versions stored a live Jellyfin URL in poster_path. Cache
+    # those images on first access so these existing references also survive
+    # a later Jellyfin item or connection deletion.
+    if not re.fullmatch(r"[A-Za-z0-9-]+", item_id):
+        raise HTTPException(404, "Jellyfin image not found")
+    artwork_dir = settings.data_dir / "artwork"
+    cached = next(iter(artwork_dir.glob(f"jellyfin-{connection_id}-{item_id}-*")), None) if artwork_dir.exists() else None
+    if cached and cached.is_file():
+        extension = cached.suffix.lower().lstrip(".")
+        return FileResponse(
+            cached,
+            media_type=_ARTWORK_MIME_TYPES.get(extension, "application/octet-stream"),
+            headers={"Cache-Control": "private, max-age=31536000, immutable"},
+        )
+
+    conn = (await db.execute(select(MediaServerConnection).where(MediaServerConnection.id == connection_id, MediaServerConnection.user_id == current_user.id, MediaServerConnection.type == "jellyfin"))).scalar_one_or_none()
+    if not conn:
+        raise HTTPException(404, "Jellyfin connection not found")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+        response = await client.get(
+            f"{conn.url.rstrip('/')}/Items/{item_id}/Images/Primary",
+            headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
+        )
+    extension = _detect_artwork_extension(response.content) if response.is_success else None
+    if not extension:
+        raise HTTPException(502, "Jellyfin image not available")
+    try:
+        _store_artwork(response.content, f"jellyfin-{connection_id}-{item_id}")
+    except OSError as exc:
+        logger.error("Could not cache Jellyfin image %s/%s: %s", connection_id, item_id, exc)
+        raise HTTPException(500, "Could not save Jellyfin image")
+    cached = next(iter(artwork_dir.glob(f"jellyfin-{connection_id}-{item_id}-*")), None)
+    if not cached:
+        raise HTTPException(500, "Could not locate cached Jellyfin image")
+    return FileResponse(
+        cached,
+        media_type=_ARTWORK_MIME_TYPES[extension],
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@router.post("/artwork/{media_type}/{tmdb_id}/refresh-jellyfin")
+async def refresh_artwork_from_jellyfin(
+    media_type: str,
+    tmdb_id: int,
+    season_number: int | None = Query(None, ge=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Replace the current poster with Jellyfin's current primary image."""
+    if media_type not in {"movie", "series"} or (season_number is not None and media_type != "series"):
+        raise HTTPException(400, "Artwork can only be refreshed for movies or series")
+
+    target = (
+        (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType.movie))).scalar_one_or_none()
+        if media_type == "movie"
+        else (await db.execute(select(ShowModel).where(ShowModel.tmdb_id == tmdb_id))).scalar_one_or_none()
+    )
+    if not target:
+        raise HTTPException(404, "Media not found")
+
+    connections = (await db.execute(select(MediaServerConnection).where(
+        MediaServerConnection.user_id == current_user.id,
+        MediaServerConnection.type == "jellyfin",
+    ))).scalars().all()
+    from core import jellyfin as jellyfin_core
+    for conn in connections:
+        if media_type == "movie":
+            item = await jellyfin_core.find_movie_by_tmdb_id(conn.url, conn.token, tmdb_id, user_id=conn.server_user_id)
+        else:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+                response = await client.get(
+                    f"{conn.url.rstrip('/')}/Items",
+                    headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
+                    params={"Recursive": "true", "IncludeItemTypes": "Series", "AnyProviderIdEquals": f"Tmdb.{tmdb_id}", "Fields": "ProviderIds", "Limit": 100},
+                )
+            item = next((candidate for candidate in response.json().get("Items", []) if jellyfin_core.get_jellyfin_tmdb_id(candidate.get("ProviderIds", {})) == tmdb_id), None) if response.is_success else None
+            if item and season_number is not None:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+                    response = await client.get(
+                        # Jellyfin's season rows are not reliably children of
+                        # the Series in /Items (their ParentId can be the
+                        # library folder). This dedicated endpoint returns the
+                        # show's actual seasons and works across both layouts.
+                        f"{conn.url.rstrip('/')}/Shows/{item['Id']}/Seasons",
+                        headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
+                        params={"UserId": conn.server_user_id, "Fields": "IndexNumber,ParentIndexNumber,ImageTags", "Limit": 100},
+                    )
+                item = next(
+                    (
+                        candidate
+                        for candidate in response.json().get("Items", [])
+                        if candidate.get("IndexNumber", candidate.get("ParentIndexNumber")) == season_number
+                    ),
+                    None,
+                ) if response.is_success else None
+        if item and item.get("Id"):
+            # Store a local copy; a Jellyfin item URL breaks when the source is deleted.
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+                image_response = await client.get(
+                    f"{conn.url.rstrip('/')}/Items/{item['Id']}/Images/Primary",
+                    headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
+                )
+            if not image_response.is_success or not _detect_artwork_extension(image_response.content):
+                continue
+            try:
+                poster_path = _store_artwork(
+                    image_response.content,
+                    f"{media_type}-{tmdb_id}" + (f"-season-{season_number}" if season_number is not None else ""),
+                )
+            except (OSError, ValueError) as exc:
+                logger.error("Could not persist Jellyfin artwork for %s %s: %s", media_type, tmdb_id, exc)
+                continue
+            if season_number is None:
+                target.poster_path = poster_path
+            else:
+                data = dict(target.tmdb_data or {})
+                seasons = [dict(season) for season in data.get("seasons", [])]
+                season = next((season for season in seasons if season.get("season_number") == season_number), {"season_number": season_number})
+                if season not in seasons:
+                    seasons.append(season)
+                season["poster_path"] = poster_path
+                data["seasons"] = seasons
+                target.tmdb_data = data
+            await db.commit()
+            return {"poster_path": poster_path}
+    raise HTTPException(404, "No matching item with a Jellyfin cover image was found")
+
+
+@router.post("/artwork/{media_type}/{tmdb_id}")
+async def upload_artwork(media_type: str, tmdb_id: int, season_number: int | None = Query(None, ge=0), file: UploadFile = File(...), db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Upload a JPEG, PNG, or WebP poster override for a movie or series."""
+    if media_type not in {"movie", "series"} or (season_number is not None and media_type != "series"):
+        raise HTTPException(400, "Upload a JPEG, PNG, or WebP image for a movie or series")
+    data = await file.read()
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(400, "Image must be between 1 byte and 10 MB")
+    extension = _detect_artwork_extension(data)
+    if not extension:
+        raise HTTPException(400, "The uploaded file is not a supported JPEG, PNG, or WebP image")
+    entity = (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType.movie))).scalar_one_or_none() if media_type == "movie" else (await db.execute(select(ShowModel).where(ShowModel.tmdb_id == tmdb_id))).scalar_one_or_none()
+    if not entity:
+        raise HTTPException(404, "Media not found")
+    try:
+        poster_path = _store_artwork(
+            data,
+            f"{media_type}-{tmdb_id}" + (f"-season-{season_number}" if season_number is not None else ""),
+        )
+    except OSError as exc:
+        logger.error("Could not persist uploaded artwork for %s %s: %s", media_type, tmdb_id, exc)
+        raise HTTPException(500, "Could not save artwork")
+    if season_number is None:
+        entity.poster_path = poster_path
+    else:
+        data = dict(entity.tmdb_data or {})
+        seasons = [dict(season) for season in data.get("seasons", [])]
+        season = next((season for season in seasons if season.get("season_number") == season_number), {"season_number": season_number})
+        if season not in seasons:
+            seasons.append(season)
+        season["poster_path"] = poster_path
+        data["seasons"] = seasons
+        entity.tmdb_data = data
+    await db.commit()
+    return {"poster_path": poster_path}
+
+
+@router.get("/artwork/{filename}")
+async def serve_artwork(filename: str, _: int = Depends(verify_image_token)):
+    path = settings.data_dir / "artwork" / filename
+    if Path(filename).name != filename or not path.is_file():
+        raise HTTPException(404, "Not found")
+    extension = path.suffix.lower().lstrip(".")
+    media_type = _ARTWORK_MIME_TYPES.get(extension)
+    if not media_type:
+        raise HTTPException(404, "Not found")
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
 @router.get("/{type}/{tmdb_id}")
 async def get_media_details(
     type: MediaType,
@@ -5983,265 +6244,6 @@ async def pick_for_me(
     pick["sources"] = sources
     return pick
 
-
-from fastapi.responses import FileResponse, RedirectResponse
-from jose import jwt, JWTError
-from core.security import ALGORITHM
-from core.config import settings
-
-_ARTWORK_MIME_TYPES = {
-    "jpg": "image/jpeg",
-    "jpeg": "image/jpeg",
-    "png": "image/png",
-    "webp": "image/webp",
-}
-
-
-def _detect_artwork_extension(data: bytes) -> str | None:
-    """Identify supported image formats from their file signatures."""
-    if data.startswith(b"\xff\xd8\xff"):
-        return "jpg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "png"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "webp"
-    return None
-
-
-def _store_artwork(data: bytes, prefix: str) -> str:
-    """Atomically persist artwork under DATA_DIR so it survives restarts and source deletion."""
-    extension = _detect_artwork_extension(data)
-    if not extension:
-        raise ValueError("Unsupported artwork image")
-    artwork_dir = settings.data_dir / "artwork"
-    artwork_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{prefix}-{uuid.uuid4().hex}.{extension}"
-    destination = artwork_dir / filename
-    temporary = artwork_dir / f".{filename}.tmp"
-    temporary.write_bytes(data)
-    temporary.replace(destination)
-    return f"/media/artwork/{filename}"
-
-
-async def verify_image_token(request: Request, db: AsyncSession = Depends(get_db)) -> int | None:
-    credentials_exception = HTTPException(
-        status_code=401,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    token = None
-    auth = request.headers.get("Authorization")
-    if auth and auth.startswith("Bearer "):
-        token = auth.split(" ")[1]
-    else:
-        token = request.query_params.get("token")
-        if not token:
-            cookie_str = request.headers.get("Cookie") or ""
-            match = re.search(r"(?:^|;\s*)token=([^;]+)", cookie_str)
-            if match:
-                token = urllib.parse.unquote(match.group(1))
-
-    if not token:
-        # Poster/backdrop images carry no per-user data (just a TMDB path), so
-        # once the admin opts into anonymous browsing, letting those pages
-        # load images without a session is safe too.
-        gs = await _get_global_settings(db)
-        if gs and gs.enable_logged_out_navigation:
-            return None
-        raise credentials_exception
-
-    try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
-        if payload.get("type") == "2fa_pending":
-            raise credentials_exception
-        user_id: int = int(payload.get("sub"))
-        return user_id
-    except (JWTError, ValueError):
-        raise credentials_exception
-
-
-@router.get("/jellyfin-image/{connection_id}/{item_id}")
-async def jellyfin_image(connection_id: int, item_id: str, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
-    # Older Scrob versions stored a live Jellyfin URL in poster_path. Cache
-    # those images on first access so these existing references also survive
-    # a later Jellyfin item or connection deletion.
-    if not re.fullmatch(r"[A-Za-z0-9-]+", item_id):
-        raise HTTPException(404, "Jellyfin image not found")
-    artwork_dir = settings.data_dir / "artwork"
-    cached = next(iter(artwork_dir.glob(f"jellyfin-{connection_id}-{item_id}-*")), None) if artwork_dir.exists() else None
-    if cached and cached.is_file():
-        extension = cached.suffix.lower().lstrip(".")
-        return FileResponse(
-            cached,
-            media_type=_ARTWORK_MIME_TYPES.get(extension, "application/octet-stream"),
-            headers={"Cache-Control": "private, max-age=31536000, immutable"},
-        )
-
-    conn = (await db.execute(select(MediaServerConnection).where(MediaServerConnection.id == connection_id, MediaServerConnection.user_id == current_user.id, MediaServerConnection.type == "jellyfin"))).scalar_one_or_none()
-    if not conn:
-        raise HTTPException(404, "Jellyfin connection not found")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-        response = await client.get(
-            f"{conn.url.rstrip('/')}/Items/{item_id}/Images/Primary",
-            headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
-        )
-    extension = _detect_artwork_extension(response.content) if response.is_success else None
-    if not extension:
-        raise HTTPException(502, "Jellyfin image not available")
-    try:
-        _store_artwork(response.content, f"jellyfin-{connection_id}-{item_id}")
-    except OSError as exc:
-        logger.error("Could not cache Jellyfin image %s/%s: %s", connection_id, item_id, exc)
-        raise HTTPException(500, "Could not save Jellyfin image")
-    cached = next(iter(artwork_dir.glob(f"jellyfin-{connection_id}-{item_id}-*")), None)
-    if not cached:
-        raise HTTPException(500, "Could not locate cached Jellyfin image")
-    return FileResponse(
-        cached,
-        media_type=_ARTWORK_MIME_TYPES[extension],
-        headers={"Cache-Control": "private, max-age=31536000, immutable"},
-    )
-
-
-@router.post("/artwork/{media_type}/{tmdb_id}/refresh-jellyfin")
-async def refresh_artwork_from_jellyfin(
-    media_type: str,
-    tmdb_id: int,
-    season_number: int | None = Query(None, ge=0),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Replace the current poster with Jellyfin's current primary image."""
-    if media_type not in {"movie", "series"} or (season_number is not None and media_type != "series"):
-        raise HTTPException(400, "Artwork can only be refreshed for movies or series")
-
-    target = (
-        (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType.movie))).scalar_one_or_none()
-        if media_type == "movie"
-        else (await db.execute(select(ShowModel).where(ShowModel.tmdb_id == tmdb_id))).scalar_one_or_none()
-    )
-    if not target:
-        raise HTTPException(404, "Media not found")
-
-    connections = (await db.execute(select(MediaServerConnection).where(
-        MediaServerConnection.user_id == current_user.id,
-        MediaServerConnection.type == "jellyfin",
-    ))).scalars().all()
-    from core import jellyfin as jellyfin_core
-    for conn in connections:
-        if media_type == "movie":
-            item = await jellyfin_core.find_movie_by_tmdb_id(conn.url, conn.token, tmdb_id, user_id=conn.server_user_id)
-        else:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-                response = await client.get(
-                    f"{conn.url.rstrip('/')}/Items",
-                    headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
-                    params={"Recursive": "true", "IncludeItemTypes": "Series", "AnyProviderIdEquals": f"Tmdb.{tmdb_id}", "Fields": "ProviderIds", "Limit": 100},
-                )
-            item = next((candidate for candidate in response.json().get("Items", []) if jellyfin_core.get_jellyfin_tmdb_id(candidate.get("ProviderIds", {})) == tmdb_id), None) if response.is_success else None
-            if item and season_number is not None:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-                    response = await client.get(
-                        # Jellyfin's season rows are not reliably children of
-                        # the Series in /Items (their ParentId can be the
-                        # library folder). This dedicated endpoint returns the
-                        # show's actual seasons and works across both layouts.
-                        f"{conn.url.rstrip('/')}/Shows/{item['Id']}/Seasons",
-                        headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
-                        params={"UserId": conn.server_user_id, "Fields": "IndexNumber,ParentIndexNumber,ImageTags", "Limit": 100},
-                    )
-                item = next(
-                    (
-                        candidate
-                        for candidate in response.json().get("Items", [])
-                        if candidate.get("IndexNumber", candidate.get("ParentIndexNumber")) == season_number
-                    ),
-                    None,
-                ) if response.is_success else None
-        if item and item.get("Id"):
-            # Store a local copy; a Jellyfin item URL breaks when the source is deleted.
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-                image_response = await client.get(
-                    f"{conn.url.rstrip('/')}/Items/{item['Id']}/Images/Primary",
-                    headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
-                )
-            if not image_response.is_success or not _detect_artwork_extension(image_response.content):
-                continue
-            try:
-                poster_path = _store_artwork(
-                    image_response.content,
-                    f"{media_type}-{tmdb_id}" + (f"-season-{season_number}" if season_number is not None else ""),
-                )
-            except (OSError, ValueError) as exc:
-                logger.error("Could not persist Jellyfin artwork for %s %s: %s", media_type, tmdb_id, exc)
-                continue
-            if season_number is None:
-                target.poster_path = poster_path
-            else:
-                data = dict(target.tmdb_data or {})
-                seasons = [dict(season) for season in data.get("seasons", [])]
-                season = next((season for season in seasons if season.get("season_number") == season_number), {"season_number": season_number})
-                if season not in seasons:
-                    seasons.append(season)
-                season["poster_path"] = poster_path
-                data["seasons"] = seasons
-                target.tmdb_data = data
-            await db.commit()
-            return {"poster_path": poster_path}
-    raise HTTPException(404, "No matching item with a Jellyfin cover image was found")
-
-
-@router.post("/artwork/{media_type}/{tmdb_id}")
-async def upload_artwork(media_type: str, tmdb_id: int, season_number: int | None = Query(None, ge=0), file: UploadFile = File(...), db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Upload a JPEG, PNG, or WebP poster override for a movie or series."""
-    if media_type not in {"movie", "series"} or (season_number is not None and media_type != "series"):
-        raise HTTPException(400, "Upload a JPEG, PNG, or WebP image for a movie or series")
-    data = await file.read()
-    if not data or len(data) > 10 * 1024 * 1024:
-        raise HTTPException(400, "Image must be between 1 byte and 10 MB")
-    extension = _detect_artwork_extension(data)
-    if not extension:
-        raise HTTPException(400, "The uploaded file is not a supported JPEG, PNG, or WebP image")
-    entity = (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType.movie))).scalar_one_or_none() if media_type == "movie" else (await db.execute(select(ShowModel).where(ShowModel.tmdb_id == tmdb_id))).scalar_one_or_none()
-    if not entity:
-        raise HTTPException(404, "Media not found")
-    try:
-        poster_path = _store_artwork(
-            data,
-            f"{media_type}-{tmdb_id}" + (f"-season-{season_number}" if season_number is not None else ""),
-        )
-    except OSError as exc:
-        logger.error("Could not persist uploaded artwork for %s %s: %s", media_type, tmdb_id, exc)
-        raise HTTPException(500, "Could not save artwork")
-    if season_number is None:
-        entity.poster_path = poster_path
-    else:
-        data = dict(entity.tmdb_data or {})
-        seasons = [dict(season) for season in data.get("seasons", [])]
-        season = next((season for season in seasons if season.get("season_number") == season_number), {"season_number": season_number})
-        if season not in seasons:
-            seasons.append(season)
-        season["poster_path"] = poster_path
-        data["seasons"] = seasons
-        entity.tmdb_data = data
-    await db.commit()
-    return {"poster_path": poster_path}
-
-
-@router.get("/artwork/{filename}")
-async def serve_artwork(filename: str, _: int = Depends(verify_image_token)):
-    path = settings.data_dir / "artwork" / filename
-    if Path(filename).name != filename or not path.is_file():
-        raise HTTPException(404, "Not found")
-    extension = path.suffix.lower().lstrip(".")
-    media_type = _ARTWORK_MIME_TYPES.get(extension)
-    if not media_type:
-        raise HTTPException(404, "Not found")
-    return FileResponse(
-        path,
-        media_type=media_type,
-        headers={"Cache-Control": "private, max-age=31536000, immutable"},
-    )
 
 @router.get("/image/{size}/{path:path}")
 async def serve_image(
