@@ -132,6 +132,7 @@ const refreshUrl = isEpisode
                 Eigenes Cover hochladen
                 <input id="artwork-upload" type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" data-tmdb-id={item.tmdb_id} />
               </label>
+                <p id="artwork-upload-status" class="min-h-4 text-[11px] text-zinc-500" aria-live="polite"></p>
               </div>
             )}
           </div>
@@ -604,23 +605,43 @@ const refreshUrl = isEpisode
   }
 </script>
 
-<script>
+<script define:vars={{ token: Astro.locals.token }}>
   const artworkInput = document.getElementById("artwork-upload") as HTMLInputElement | null;
+  const artworkStatus = document.getElementById("artwork-upload-status");
+
   artworkInput?.addEventListener("change", async () => {
     const file = artworkInput.files?.[0];
     if (!file) return;
-    const form = new FormData(); form.append("file", file);
-    const response = await fetch(`/api/proxy/media/artwork/movie/${artworkInput.dataset.tmdbId}`, { method: "POST", body: form, credentials: "same-origin" });
-    if (!response.ok) {
+
+    const form = new FormData();
+    form.append("file", file);
+    artworkInput.disabled = true;
+    if (artworkStatus) artworkStatus.textContent = `Lade ${file.name} hoch…`;
+
+    try {
+      const response = await fetch(`/api/proxy/media/artwork/${"movie"}/${artworkInput.dataset.tmdbId}`, {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${token}` },
+        body: form,
+        credentials: "same-origin",
+      });
       const result = await response.json().catch(() => ({}));
-      alert(result.detail || `Cover konnte nicht hochgeladen werden (HTTP ${response.status}).`);
-      return;
+      if (!response.ok) {
+        throw new Error(result.detail || `Upload fehlgeschlagen (HTTP ${response.status}).`);
+      }
+
+      if (artworkStatus) artworkStatus.textContent = "Cover gespeichert – Seite wird aktualisiert…";
+      window.location.reload();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unbekannter Upload-Fehler.";
+      if (artworkStatus) artworkStatus.textContent = message;
+      else alert(message);
+      artworkInput.value = "";
+      artworkInput.disabled = false;
     }
-    window.location.reload();
   });
 </script>
 
-<script>
   const jellyfinArtworkRefresh = document.getElementById("jellyfin-artwork-refresh") as HTMLButtonElement | null;
   jellyfinArtworkRefresh?.addEventListener("click", async () => {
     jellyfinArtworkRefresh.disabled = true;
