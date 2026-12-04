@@ -1,6 +1,7 @@
 import asyncio
 import httpx
 import logging
+from pathlib import Path
 import re
 import urllib.parse
 import uuid
@@ -5988,6 +5989,40 @@ from jose import jwt, JWTError
 from core.security import ALGORITHM
 from core.config import settings
 
+_ARTWORK_MIME_TYPES = {
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+}
+
+
+def _detect_artwork_extension(data: bytes) -> str | None:
+    """Identify supported image formats from their file signatures."""
+    if data.startswith(b"\\xff\\xd8\\xff"):
+        return "jpg"
+    if data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+        return "png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _store_artwork(data: bytes, prefix: str) -> str:
+    """Atomically persist artwork under DATA_DIR so it survives restarts and source deletion."""
+    extension = _detect_artwork_extension(data)
+    if not extension:
+        raise ValueError("Unsupported artwork image")
+    artwork_dir = settings.data_dir / "artwork"
+    artwork_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{prefix}-{uuid.uuid4().hex}.{extension}"
+    destination = artwork_dir / filename
+    temporary = artwork_dir / f".{filename}.tmp"
+    temporary.write_bytes(data)
+    temporary.replace(destination)
+    return f"/media/artwork/{filename}"
+
+
 async def verify_image_token(request: Request, db: AsyncSession = Depends(get_db)) -> int | None:
     credentials_exception = HTTPException(
         status_code=401,
@@ -6093,7 +6128,22 @@ async def refresh_artwork_from_jellyfin(
                     None,
                 ) if response.is_success else None
         if item and item.get("Id"):
-            poster_path = f"/media/jellyfin-image/{conn.id}/{item['Id']}"
+            # Store a local copy; a Jellyfin item URL breaks when the source is deleted.
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+                image_response = await client.get(
+                    f"{conn.url.rstrip('/')}/Items/{item['Id']}/Images/Primary",
+                    headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
+                )
+            if not image_response.is_success or not _detect_artwork_extension(image_response.content):
+                continue
+            try:
+                poster_path = _store_artwork(
+                    image_response.content,
+                    f"{media_type}-{tmdb_id}" + (f"-season-{season_number}" if season_number is not None else ""),
+                )
+            except (OSError, ValueError) as exc:
+                logger.error("Could not persist Jellyfin artwork for %s %s: %s", media_type, tmdb_id, exc)
+                continue
             if season_number is None:
                 target.poster_path = poster_path
             else:
@@ -6113,24 +6163,25 @@ async def refresh_artwork_from_jellyfin(
 @router.post("/artwork/{media_type}/{tmdb_id}")
 async def upload_artwork(media_type: str, tmdb_id: int, season_number: int | None = Query(None, ge=0), file: UploadFile = File(...), db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Upload a JPEG, PNG, or WebP poster override for a movie or series."""
-    if media_type not in {"movie", "series"} or (season_number is not None and media_type != "series") or file.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+    if media_type not in {"movie", "series"} or (season_number is not None and media_type != "series"):
         raise HTTPException(400, "Upload a JPEG, PNG, or WebP image for a movie or series")
     data = await file.read()
     if not data or len(data) > 10 * 1024 * 1024:
         raise HTTPException(400, "Image must be between 1 byte and 10 MB")
-    import imghdr
-    ext = imghdr.what(None, data)
-    if ext not in {"jpeg", "png", "webp"}:
-        raise HTTPException(400, "The uploaded file is not a supported image")
-    artwork_dir = settings.data_dir / "artwork"
-    artwork_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{media_type}-{tmdb_id}{f'-season-{season_number}' if season_number is not None else ''}-{uuid.uuid4().hex}.{ 'jpg' if ext == 'jpeg' else ext}"
-    (artwork_dir / filename).write_bytes(data)
+    extension = _detect_artwork_extension(data)
+    if not extension or file.content_type not in {None, "", _ARTWORK_MIME_TYPES[extension]}:
+        raise HTTPException(400, "The uploaded file is not a supported JPEG, PNG, or WebP image")
     entity = (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType.movie))).scalar_one_or_none() if media_type == "movie" else (await db.execute(select(ShowModel).where(ShowModel.tmdb_id == tmdb_id))).scalar_one_or_none()
     if not entity:
-        (artwork_dir / filename).unlink(missing_ok=True)
         raise HTTPException(404, "Media not found")
-    poster_path = f"/media/artwork/{filename}"
+    try:
+        poster_path = _store_artwork(
+            data,
+            f"{media_type}-{tmdb_id}" + (f"-season-{season_number}" if season_number is not None else ""),
+        )
+    except OSError as exc:
+        logger.error("Could not persist uploaded artwork for %s %s: %s", media_type, tmdb_id, exc)
+        raise HTTPException(500, "Could not save artwork")
     if season_number is None:
         entity.poster_path = poster_path
     else:
@@ -6147,12 +6198,19 @@ async def upload_artwork(media_type: str, tmdb_id: int, season_number: int | Non
 
 
 @router.get("/artwork/{filename}")
-async def serve_artwork(filename: str, current_user: User = Depends(get_current_user)):
+async def serve_artwork(filename: str, _: int = Depends(verify_image_token)):
     path = settings.data_dir / "artwork" / filename
-    if "/" in filename or not path.is_file():
+    if Path(filename).name != filename or not path.is_file():
         raise HTTPException(404, "Not found")
-    return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
-
+    extension = path.suffix.lower().lstrip(".")
+    media_type = _ARTWORK_MIME_TYPES.get(extension)
+    if not media_type:
+        raise HTTPException(404, "Not found")
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 @router.get("/image/{size}/{path:path}")
 async def serve_image(
