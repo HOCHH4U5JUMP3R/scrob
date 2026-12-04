@@ -6200,7 +6200,7 @@ async def upload_artwork(media_type: str, tmdb_id: int, season_number: int | Non
     if not data or len(data) > 10 * 1024 * 1024:
         raise HTTPException(400, "Image must be between 1 byte and 10 MB")
     extension = _detect_artwork_extension(data)
-    if not extension or file.content_type not in {None, "", _ARTWORK_MIME_TYPES[extension]}:
+    if not extension:
         raise HTTPException(400, "The uploaded file is not a supported JPEG, PNG, or WebP image")
     entity = (await db.execute(select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType.movie))).scalar_one_or_none() if media_type == "movie" else (await db.execute(select(ShowModel).where(ShowModel.tmdb_id == tmdb_id))).scalar_one_or_none()
     if not entity:
