@@ -471,7 +471,7 @@ const backdropSrc = tmdbImageUrl(show?.backdrop_path, "w1280");
 </script>
 
 <script define:vars={{ token: Astro.locals.token }}>
-  const artworkInput = document.getElementById("artwork-upload") as HTMLInputElement | null;
+  const artworkInput = /** @type {HTMLInputElement | null} */ (document.getElementById("artwork-upload"));
   const artworkStatus = document.getElementById("artwork-upload-status");
 
   artworkInput?.addEventListener("change", async () => {
@@ -484,7 +484,7 @@ const backdropSrc = tmdbImageUrl(show?.backdrop_path, "w1280");
     if (artworkStatus) artworkStatus.textContent = `Lade ${file.name} hoch…`;
 
     try {
-      const response = await fetch(`/api/proxy/media/artwork/${"series"}/${artworkInput.dataset.tmdbId}`, {
+      const response = await fetch(`/api/proxy/media/artwork/series/${artworkInput.dataset.tmdbId}`, {
         method: "POST",
         headers: { "Authorization": `Bearer ${token}` },
         body: form,
@@ -507,6 +507,7 @@ const backdropSrc = tmdbImageUrl(show?.backdrop_path, "w1280");
   });
 </script>
 
+<script>
   const jellyfinArtworkRefresh = document.getElementById("jellyfin-artwork-refresh") as HTMLButtonElement | null;
   jellyfinArtworkRefresh?.addEventListener("click", async () => {
     jellyfinArtworkRefresh.disabled = true;
