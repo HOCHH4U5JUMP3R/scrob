@@ -475,8 +475,12 @@ const backdropSrc = tmdbImageUrl(show?.backdrop_path, "w1280");
     const file = artworkInput.files?.[0];
     if (!file) return;
     const form = new FormData(); form.append("file", file);
-    const response = await fetch(`/api/proxy/media/artwork/series/${artworkInput.dataset.tmdbId}`, { method: "POST", body: form });
-    if (!response.ok) { alert("Cover konnte nicht hochgeladen werden."); return; }
+    const response = await fetch(`/api/proxy/media/artwork/series/${artworkInput.dataset.tmdbId}`, { method: "POST", body: form, credentials: "same-origin" });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      alert(result.detail || `Cover konnte nicht hochgeladen werden (HTTP ${response.status}).`);
+      return;
+    }
     window.location.reload();
   });
 
