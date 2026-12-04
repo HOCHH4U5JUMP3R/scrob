@@ -6062,14 +6062,45 @@ async def verify_image_token(request: Request, db: AsyncSession = Depends(get_db
 
 @router.get("/jellyfin-image/{connection_id}/{item_id}")
 async def jellyfin_image(connection_id: int, item_id: str, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Older Scrob versions stored a live Jellyfin URL in poster_path. Cache
+    # those images on first access so these existing references also survive
+    # a later Jellyfin item or connection deletion.
+    if not re.fullmatch(r"[A-Za-z0-9-]+", item_id):
+        raise HTTPException(404, "Jellyfin image not found")
+    artwork_dir = settings.data_dir / "artwork"
+    cached = next(iter(artwork_dir.glob(f"jellyfin-{connection_id}-{item_id}-*")), None) if artwork_dir.exists() else None
+    if cached and cached.is_file():
+        extension = cached.suffix.lower().lstrip(".")
+        return FileResponse(
+            cached,
+            media_type=_ARTWORK_MIME_TYPES.get(extension, "application/octet-stream"),
+            headers={"Cache-Control": "private, max-age=31536000, immutable"},
+        )
+
     conn = (await db.execute(select(MediaServerConnection).where(MediaServerConnection.id == connection_id, MediaServerConnection.user_id == current_user.id, MediaServerConnection.type == "jellyfin"))).scalar_one_or_none()
     if not conn:
         raise HTTPException(404, "Jellyfin connection not found")
     async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-        response = await client.get(f"{conn.url.rstrip('/')}/Items/{item_id}/Images/Primary", headers={"Authorization": f'MediaBrowser Token="{conn.token}"'})
-    if response.status_code >= 400:
+        response = await client.get(
+            f"{conn.url.rstrip('/')}/Items/{item_id}/Images/Primary",
+            headers={"Authorization": f'MediaBrowser Token="{conn.token}"'},
+        )
+    extension = _detect_artwork_extension(response.content) if response.is_success else None
+    if not extension:
         raise HTTPException(502, "Jellyfin image not available")
-    return Response(content=response.content, media_type=response.headers.get("content-type", "image/jpeg"), headers={"Cache-Control": "private, max-age=3600"})
+    try:
+        _store_artwork(response.content, f"jellyfin-{connection_id}-{item_id}")
+    except OSError as exc:
+        logger.error("Could not cache Jellyfin image %s/%s: %s", connection_id, item_id, exc)
+        raise HTTPException(500, "Could not save Jellyfin image")
+    cached = next(iter(artwork_dir.glob(f"jellyfin-{connection_id}-{item_id}-*")), None)
+    if not cached:
+        raise HTTPException(500, "Could not locate cached Jellyfin image")
+    return FileResponse(
+        cached,
+        media_type=_ARTWORK_MIME_TYPES[extension],
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 
 @router.post("/artwork/{media_type}/{tmdb_id}/refresh-jellyfin")
