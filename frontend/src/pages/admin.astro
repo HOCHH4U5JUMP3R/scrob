@@ -342,8 +342,8 @@ const adminCount = users.filter((u: AdminUser) => u.is_admin).length;
         <!-- Enable Caching -->
         <label class="flex items-center justify-between gap-3 p-4 bg-zinc-950 border border-zinc-800 rounded-xl cursor-pointer hover:bg-zinc-800/40 transition-colors">
           <div>
-            <span class="block text-sm font-semibold text-zinc-200">Enable TMDB &amp; TheTVDB Image Cache</span>
-            <span class="block text-xs text-zinc-500 mt-0.5">Cache poster, backdrop, and still images from TMDB and TheTVDB locally on the server to improve load times and support offline mode.</span>
+            <span class="block text-sm font-semibold text-zinc-200">Enable external image cache for Discover</span>
+            <span class="block text-xs text-zinc-500 mt-0.5">Cache external artwork used by Discover. Library posters always come from Jellyfin and are stored locally.</span>
           </div>
           <input type="checkbox" name="image_cache_enabled" id="image_cache_enabled" value="true" class="sr-only peer" checked={globalSettings.image_cache_enabled ?? false} />
           <div class="relative w-10 h-5 bg-zinc-700 peer-checked:bg-blue-600 rounded-full transition-colors pointer-events-none shrink-0 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-5"></div>
