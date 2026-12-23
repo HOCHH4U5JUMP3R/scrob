@@ -1,6 +1,6 @@
 ---
 import type { MediaItem } from "../lib/api";
-import { tmdbImageUrl } from "../lib/api";
+import { tmdbImageUrl, jellyfinPosterUrl } from "../lib/api";
 import CardActionBar from "./CardActionBar.astro";
 import { episodeHref } from "../lib/episodeHref";
 
@@ -31,10 +31,14 @@ const href = isPerson
     : episodeHref(item);
 
 const cardTitle = isSeason ? `Season ${item.season_number}` : item.title;
-const posterPath = tmdbImageUrl(
-  (isEpisode || isSeason) && item.show_poster_path ? item.show_poster_path : item.poster_path,
-  "w500"
-);
+const localPoster = (isEpisode || isSeason) && item.show_poster_path ? item.show_poster_path : item.poster_path;
+const posterPath = isPerson || isCollection
+  ? tmdbImageUrl(localPoster, "w500")
+  : isEpisode
+    ? jellyfinPosterUrl("series", item.show_tmdb_id, localPoster)
+    : item.type === "series"
+      ? jellyfinPosterUrl("series", item.tmdb_id, localPoster, item.season_number)
+      : jellyfinPosterUrl("movie", item.tmdb_id, localPoster);
 
 const showActionBar = !isPerson && !isCollection && !!user;
 // Seasons get the same percentage-style Watched/Collected labels as a whole show
