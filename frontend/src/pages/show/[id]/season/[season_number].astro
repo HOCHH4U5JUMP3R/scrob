@@ -2,7 +2,7 @@
 import Base from "../../../../layouts/Base.astro";
 import ActionBar from "../../../../components/ActionBar.astro";
 import CommentsSection from "../../../../components/CommentsSection.astro";
-import { api, tmdbImageUrl, type Season } from "../../../../lib/api";
+import { api, tmdbImageUrl, jellyfinPosterUrl, type Season } from "../../../../lib/api";
 export const prerender = false;
 
 const { id, season_number } = Astro.params;
@@ -23,7 +23,7 @@ if (!season && !error) {
 }
 
 const show = season?.show;
-const posterSrc = tmdbImageUrl(season?.poster_path || show?.poster_path);
+const posterSrc = jellyfinPosterUrl('series', show?.tmdb_id, season?.poster_path || show?.poster_path, Number(season_number));
 const backdropSrc = tmdbImageUrl(season?.backdrop_path || show?.backdrop_path, "w1280");
 ---
 
