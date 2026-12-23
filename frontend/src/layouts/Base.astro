@@ -664,6 +664,14 @@ const bottomNavItem = (active: boolean) =>
       return `/api/proxy/media/image/${size}${path.startsWith('/') ? path : '/' + path}`;
     }
 
+    function jellyfinPosterUrl(mediaType, tmdbId, localPath, seasonNumber, tvdbId) {
+      if (localPath && (localPath.startsWith('/media/artwork/') || localPath.startsWith('/media/jellyfin-image/'))) return `/api/proxy${localPath}`;
+      const season = mediaType === 'series' && seasonNumber != null ? `?season_number=${encodeURIComponent(String(seasonNumber))}` : '';
+      if (tmdbId) return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+      if (mediaType === 'series' && tvdbId) return `/api/proxy/media/artwork/series/tvdb/${tvdbId}/jellyfin${season}`;
+      return null;
+    }
+
     function calcLivePct(progressSeconds, updatedAt, runtime, playing) {
       if (!runtime || runtime <= 0) return 0;
       const runtimeSeconds = runtime * 60;
@@ -719,7 +727,9 @@ const bottomNavItem = (active: boolean) =>
           : `<span class="relative shrink-0 flex w-2 h-2"><span class="animate-ping absolute inline-flex h-full w-full rounded-full ${dotColor} opacity-75"></span><span class="relative inline-flex rounded-full w-2 h-2 ${dotColor}"></span></span>`;
 
         const rawPoster = isEpisode ? (m.show_poster_path ?? m.poster_path) : m.poster_path;
-        const posterUrl = tmdbImageUrl(rawPoster, 'w185');
+        const posterUrl = isEpisode
+          ? jellyfinPosterUrl('series', m.show_tmdb_id, rawPoster, null, m.show_tvdb_id)
+          : jellyfinPosterUrl('movie', m.tmdb_id, rawPoster);
 
         // #319 - movie-only mid/post-credits scene indicator. Movies never
         // use the subtitle line (that's episode-only), so it doubles as a
