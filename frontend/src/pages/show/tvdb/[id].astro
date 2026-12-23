@@ -39,7 +39,7 @@ const langNames = new Intl.DisplayNames(["en"], { type: "language" });
 const originalLanguage = show?.original_language
   ? langNames.of(show.original_language) ?? show.original_language
   : null;
-const posterSrc = jellyfinPosterUrl('series', show?.tmdb_id, show?.poster_path);
+const posterSrc = jellyfinPosterUrl('series', show?.tmdb_id, show?.poster_path, null, show?.tvdb_id);
 const backdropSrc = tmdbImageUrl(show?.backdrop_path, "w1280");
 ---
 
@@ -282,7 +282,7 @@ const backdropSrc = tmdbImageUrl(show?.backdrop_path, "w1280");
             {seasons.map((s) => {
               const seasonNum = s.season_number;
               const seasonTitle = formatSeasonTitle(seasonNum, s.name);
-              const poster = jellyfinPosterUrl('series', show!.tmdb_id, s.poster_path || show!.poster_path, seasonNum);
+              const poster = jellyfinPosterUrl('series', show!.tmdb_id, s.poster_path || show!.poster_path, seasonNum, show!.tvdb_id);
               const seasonState = show!.season_states?.[seasonNum] ?? { watched: false, in_library: false, collection_pct: 0, user_rating: null };
               const seasonRating = s.user_rating ?? seasonState.user_rating;
 
