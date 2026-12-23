@@ -28,7 +28,7 @@ const show = season?.show;
 const seasonTitle = season
   ? formatSeasonTitle(Number(season_number), season.name)
   : "Season Details";
-const posterSrc = tmdbImageUrl(season?.poster_path || show?.poster_path);
+const posterSrc = jellyfinPosterUrl('series', show?.tmdb_id, season?.poster_path || show?.poster_path, Number(season_number));
 const backdropSrc = tmdbImageUrl(season?.backdrop_path || show?.backdrop_path, "w1280");
 ---
 
