@@ -673,10 +673,11 @@ const isOwnStats = currentUser && String(currentUser.id) === String(id);
     if (!section) return;
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     // Statistics posters use only Jellyfin or explicit local artwork.
-    const posterUrl = (path, mediaType, tmdbId) => {
+    const posterUrl = (path, mediaType, tmdbId, tvdbId) => {
       if (path && (path.startsWith('/media/artwork/') || path.startsWith('/media/jellyfin-image/'))) return `/api/proxy${path}`;
-      if (!tmdbId) return null;
-      return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin`;
+      if (tmdbId) return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin`;
+      if (mediaType === 'series' && tvdbId) return `/api/proxy/media/artwork/series/tvdb/${tvdbId}/jellyfin`;
+      return null;
     };
     const fmtH = (min) => { const h = Math.floor(min / 60); const m = min % 60; return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`; };
     const card = (id, has) => { const el = document.getElementById(id + '-card'); if (el) el.style.display = has ? '' : 'none'; return has; };
@@ -684,7 +685,7 @@ const isOwnStats = currentUser && String(currentUser.id) === String(id);
     const posters = (items) => (items || []).filter(it => it.title).map(it => `
       <a href="${it.episodes != null ? '/show/' + it.tmdb_id : '/media/movie/' + it.tmdb_id}" class="group block">
         <div class="aspect-[2/3] rounded-xl overflow-hidden bg-zinc-800">
-          ${posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id) ? `<img src="${esc(posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id))}" alt="${esc(it.title)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform">` : ''}
+          ${posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id, it.tvdb_id) ? `<img src="${esc(posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id))}" alt="${esc(it.title)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform">` : ''}
         </div>
         <div class="text-xs text-zinc-300 font-semibold mt-1.5 truncate">${esc(it.title)}</div>
         <div class="text-[11px] text-zinc-500">${it.plays} play${it.plays === 1 ? '' : 's'}<br>${fmtH(it.minutes || 0)}</div>
