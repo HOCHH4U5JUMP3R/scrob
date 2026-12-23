@@ -1,6 +1,6 @@
 ---
 import Base from "../layouts/Base.astro";
-import { api, tmdbImageUrl, type DroppedShow, type DroppedMovie } from "../lib/api";
+import { api, jellyfinPosterUrl, type DroppedShow, type DroppedMovie } from "../lib/api";
 export const prerender = false;
 
 const { token } = Astro.locals;
@@ -53,7 +53,7 @@ const total = shows.length + movies.length;
           <div class="group relative flex flex-col rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-blue-500/50 hover:shadow-2xl hover:shadow-blue-900/20 transition-all duration-300 transform hover:-translate-y-1">
             <a href={showHref(s)} class="block active:scale-95 active:opacity-70 transition-all duration-100">
               <div class="aspect-[2/3] bg-zinc-950 relative overflow-hidden ring-1 ring-white/5 group-hover:ring-blue-500/30 transition-all duration-300">
-                {tmdbImageUrl(s.poster_path, "w500") ? (
+                {jellyfinPosterUrl("series", s.tmdb_id, s.poster_path) ? (
                   <img
                     src={tmdbImageUrl(s.poster_path, "w500")}
                     alt={s.title}
@@ -99,7 +99,7 @@ const total = shows.length + movies.length;
           <div class="group relative flex flex-col rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-blue-500/50 hover:shadow-2xl hover:shadow-blue-900/20 transition-all duration-300 transform hover:-translate-y-1">
             <a href={m.tmdb_id ? `/media/movie/${m.tmdb_id}` : "#"} class="block active:scale-95 active:opacity-70 transition-all duration-100">
               <div class="aspect-[2/3] bg-zinc-950 relative overflow-hidden ring-1 ring-white/5 group-hover:ring-blue-500/30 transition-all duration-300">
-                {tmdbImageUrl(m.poster_path, "w500") ? (
+                {jellyfinPosterUrl("movie", m.tmdb_id, m.poster_path) ? (
                   <img
                     src={tmdbImageUrl(m.poster_path, "w500")}
                     alt={m.title}
