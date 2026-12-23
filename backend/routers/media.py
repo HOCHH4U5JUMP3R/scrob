@@ -5712,11 +5712,11 @@ async def get_tvdb_jellyfin_artwork(
                         "Limit": 100,
                     },
                 )
+                response_items = response.json().get("Items", []) if response.is_success else []
                 item = next(
                     (
-                        candidate for candidate in response.json().get("Items", [])
-                        if response.is_success
-                        and jellyfin_core.get_jellyfin_tvdb_id(candidate.get("ProviderIds", {})) == tvdb_id
+                        candidate for candidate in response_items
+                        if jellyfin_core.get_jellyfin_tvdb_id(candidate.get("ProviderIds", {})) == tvdb_id
                     ),
                     None,
                 )
@@ -5729,11 +5729,11 @@ async def get_tvdb_jellyfin_artwork(
                         headers=headers,
                         params={"UserId": conn.server_user_id, "Fields": "IndexNumber,ParentIndexNumber,ImageTags", "Limit": 100},
                     )
+                    season_items = seasons_response.json().get("Items", []) if seasons_response.is_success else []
                     item = next(
                         (
-                            candidate for candidate in seasons_response.json().get("Items", [])
-                            if seasons_response.is_success
-                            and candidate.get("IndexNumber", candidate.get("ParentIndexNumber")) == season_number
+                            candidate for candidate in season_items
+                            if candidate.get("IndexNumber", candidate.get("ParentIndexNumber")) == season_number
                         ),
                         None,
                     )
