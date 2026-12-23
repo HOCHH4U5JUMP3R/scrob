@@ -685,7 +685,7 @@ const isOwnStats = currentUser && String(currentUser.id) === String(id);
     const posters = (items) => (items || []).filter(it => it.title).map(it => `
       <a href="${it.episodes != null ? '/show/' + it.tmdb_id : '/media/movie/' + it.tmdb_id}" class="group block">
         <div class="aspect-[2/3] rounded-xl overflow-hidden bg-zinc-800">
-          ${posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id, it.tvdb_id) ? `<img src="${esc(posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id))}" alt="${esc(it.title)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform">` : ''}
+          ${posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id, it.tvdb_id) ? `<img src="${esc(posterUrl(it.poster_path, it.episodes != null ? 'series' : 'movie', it.tmdb_id, it.tvdb_id))}" alt="${esc(it.title)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform">` : ''}
         </div>
         <div class="text-xs text-zinc-300 font-semibold mt-1.5 truncate">${esc(it.title)}</div>
         <div class="text-[11px] text-zinc-500">${it.plays} play${it.plays === 1 ? '' : 's'}<br>${fmtH(it.minutes || 0)}</div>
