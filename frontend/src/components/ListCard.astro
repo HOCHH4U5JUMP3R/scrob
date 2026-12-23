@@ -1,6 +1,6 @@
 ---
 import type { PrivacyLevel } from "../lib/api";
-import { tmdbImageUrl } from "../lib/api";
+import { jellyfinPosterUrl } from "../lib/api";
 
 interface Props {
   id: number;
@@ -14,8 +14,10 @@ interface Props {
 
 const { id, name, description, privacy_level, item_count, preview_posters = [], username } = Astro.props;
 
-function posterSrc(path: string): string {
-  return tmdbImageUrl(path, "w185") ?? "";
+function posterSrc(poster: (typeof preview_posters)[number]): string {
+  return poster.media_type === "series"
+    ? jellyfinPosterUrl("series", poster.tmdb_id, poster.url, null, poster.tvdb_id) ?? ""
+    : jellyfinPosterUrl("movie", poster.tmdb_id, poster.url) ?? "";
 }
 
 const p = preview_posters;
