@@ -293,7 +293,7 @@ export interface UserList {
   item_count: number;
   created_at: string;
   updated_at: string;
-  preview_posters: { url: string; adult: boolean }[];
+  preview_posters: { url: string; adult: boolean; media_type: 'movie' | 'series'; tmdb_id: number | null; tvdb_id?: number | null }[];
 }
 
 export interface PublicList extends UserList {
