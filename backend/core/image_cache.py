@@ -192,60 +192,13 @@ async def prune_cache_bg(limit_gb: float):
 
 
 async def pre_cache_all_collected(db):
-    """Find all image paths in user collections and pre-cache them."""
-    urls_to_cache: set[str] = set()
+    """Do not download metadata-provider posters for library items.
 
-    # Movies & Episodes — select only the columns we need
-    for poster_path, backdrop_path in (await db.execute(
-        select(Media.poster_path, Media.backdrop_path)
-        .join(Collection, Collection.media_id == Media.id)
-        .distinct()
-    )).all():
-        if poster_path:
-            urls_to_cache.add(poster_path)
-        if backdrop_path:
-            urls_to_cache.add(backdrop_path)
-
-    # Shows with collected episodes — select only the columns we need
-    for poster_path, backdrop_path, tmdb_data in (await db.execute(
-        select(ShowModel.poster_path, ShowModel.backdrop_path, ShowModel.tmdb_data)
-        .join(Media, Media.show_id == ShowModel.id)
-        .join(Collection, Collection.media_id == Media.id)
-        .distinct()
-    )).all():
-        if poster_path:
-            urls_to_cache.add(poster_path)
-        if backdrop_path:
-            urls_to_cache.add(backdrop_path)
-        if tmdb_data and "seasons" in tmdb_data:
-            for season in tmdb_data["seasons"]:
-                sp = season.get("poster_path")
-                if sp:
-                    urls_to_cache.add(f"https://image.tmdb.org/t/p/w500{sp}")
-
-    parsed_images = [
-        (size, path)
-        for url in urls_to_cache
-        for size, path in [parse_image_url(url)]
-        if size and path
-    ]
-
-    if not parsed_images:
-        return
-
-    # Filter out already-cached entries
-    cached_set: set[tuple[str, str]] = set((await db.execute(select(ImageCache.path, ImageCache.size))).all())
-    to_download = [img for img in parsed_images if (img[1], img[0]) not in cached_set]
-
-    if not to_download:
-        return
-
-    logger.info(f"Pre-caching {len(to_download)} collected images in the background...")
-
-    for size, path in to_download:
-        await download_and_cache_image(db, size, path, image_type="collected")
-        await asyncio.sleep(0.1)  # Throttle to avoid hitting TMDB rate limits
-
+    Movies, shows, seasons, calendar, statistics, and history use the local
+    Jellyfin artwork flow. The TMDB/TVDB image cache remains available for
+    Discover's external artwork only.
+    """
+    return
 
 async def pre_cache_all_collected_bg():
     """Run pre-caching in the background with a dedicated session."""
