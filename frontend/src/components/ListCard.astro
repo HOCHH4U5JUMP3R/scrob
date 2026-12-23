@@ -8,7 +8,7 @@ interface Props {
   description: string | null;
   privacy_level: PrivacyLevel;
   item_count: number;
-  preview_posters: { url: string; adult: boolean }[];
+  preview_posters: { url: string; adult: boolean; media_type: 'movie' | 'series'; tmdb_id: number | null; tvdb_id?: number | null }[];
   username?: string; // for public/community lists
 }
 
