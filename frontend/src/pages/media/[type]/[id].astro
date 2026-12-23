@@ -31,7 +31,7 @@ const isEpisode = item?.type === "episode";
 const isMovie = item?.type === "movie";
 const collection = item?.collection;
 const posterSrc = isEpisode
-  ? jellyfinPosterUrl('series', item?.show_tmdb_id, item?.show_poster_path || item?.poster_path)
+  ? jellyfinPosterUrl('series', item?.show_tmdb_id, item?.show_poster_path || item?.poster_path, null, item?.show_tvdb_id)
   : jellyfinPosterUrl('movie', item?.tmdb_id, item?.poster_path);
 const backdropSrc = tmdbImageUrl(item?.backdrop_path);
 
