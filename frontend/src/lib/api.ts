@@ -72,6 +72,34 @@ async function del<T>(path: string, token?: string): Promise<T> {
   return request<T>(path, "DELETE", undefined, undefined, token);
 }
 
+
+// Library posters must come from Jellyfin (or an explicit local artwork
+// override). Discover intentionally continues to use tmdbImageUrl().
+export function jellyfinPosterUrl(
+  mediaType: "movie" | "series",
+  tmdbId: number | null | undefined,
+  localPath?: string | null,
+  seasonNumber?: number | null,
+  tvdbId?: number | null,
+): string | null {
+  if (localPath?.startsWith("/media/artwork/") || localPath?.startsWith("/media/jellyfin-image/")) {
+    return `/api/proxy${localPath}`;
+  }
+  if (tmdbId) {
+    const season = mediaType === "series" && seasonNumber != null
+      ? `?season_number=${encodeURIComponent(String(seasonNumber))}`
+      : "";
+    return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+  }
+  if (mediaType === "series" && tvdbId) {
+    const season = seasonNumber != null
+      ? `?season_number=${encodeURIComponent(String(seasonNumber))}`
+      : "";
+    return `/api/proxy/media/artwork/series/tvdb/${tvdbId}/jellyfin${season}`;
+  }
+  return null;
+}
+
 // Shared sub-types
 
 export interface CastMember {
@@ -265,7 +293,7 @@ export interface UserList {
   item_count: number;
   created_at: string;
   updated_at: string;
-  preview_posters: { url: string; adult: boolean }[];
+  preview_posters: { url: string; adult: boolean; media_type: 'movie' | 'series'; tmdb_id: number | null; tvdb_id?: number | null }[];
 }
 
 export interface PublicList extends UserList {

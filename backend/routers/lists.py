@@ -88,11 +88,18 @@ def _format_list(lst: ListModel) -> dict:
         if len(preview_posters) >= 3:
             break
         try:
-            poster = item.media.poster_path
-            if not poster and item.media.show:
-                poster = item.media.show.poster_path
+            media = item.media
+            is_episode = getattr(media.media_type, "value", media.media_type) == "episode"
+            show = media.show if is_episode else None
+            poster = (show.poster_path if show else media.poster_path)
             if poster:
-                preview_posters.append({"url": poster, "adult": item.media.adult})
+                preview_posters.append({
+                    "url": poster,
+                    "adult": media.adult,
+                    "media_type": "series" if is_episode else getattr(media.media_type, "value", media.media_type),
+                    "tmdb_id": show.tmdb_id if show else media.tmdb_id,
+                    "tvdb_id": show.tvdb_id if show else None,
+                })
         except Exception:
             pass
     return {

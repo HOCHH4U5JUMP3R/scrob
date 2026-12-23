@@ -49,6 +49,16 @@ Astro.response.headers.set("Cache-Control", "no-store");
     return new Date(iso + 'T00:00:00Z').toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
   }
 
+  function jellyfinPosterUrl(mediaType, tmdbId, localPath, seasonNumber, tvdbId) {
+    if (localPath && (localPath.startsWith('/media/artwork/') || localPath.startsWith('/media/jellyfin-image/'))) {
+      return `/api/proxy${localPath}`;
+    }
+    const season = mediaType === 'series' && seasonNumber != null ? `?season_number=${encodeURIComponent(String(seasonNumber))}` : '';
+    if (tmdbId) return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+    if (mediaType === 'series' && tvdbId) return `/api/proxy/media/artwork/series/tvdb/${tvdbId}/jellyfin${season}`;
+    return null;
+  }
+
   function entryRow(e) {
     const href = e.show_tmdb_id
       ? `/show/${e.show_tmdb_id}/season/${e.season_number}/${e.episode_number}`
@@ -60,9 +70,10 @@ Astro.response.headers.set("Cache-Control", "no-store");
       e.collected ? '<span class="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-purple-500/20 text-purple-400">Collected</span>' : '',
       e.watched ? '<span class="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-green-500/20 text-green-400">Watched</span>' : '',
     ].filter(Boolean).join('');
+    const poster = jellyfinPosterUrl('series', e.show_tmdb_id, e.poster_path, null, e.show_tvdb_id);
     return `
       <a href="${esc(href)}" class="flex items-center gap-4 p-3 bg-zinc-900 border border-zinc-800 rounded-xl hover:border-blue-500/50 transition-colors">
-        ${e.poster_path ? `<img src="${esc(e.poster_path)}" alt="" class="w-10 rounded-md object-cover shrink-0" loading="lazy" style="height:60px"/>`
+        ${poster ? `<img src="${esc(poster)}" alt="" class="w-10 rounded-md object-cover shrink-0" loading="lazy" style="height:60px"/>`
               : '<div class="w-10 shrink-0 text-2xl text-center opacity-30" style="height:60px;line-height:60px">📺</div>'}
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">

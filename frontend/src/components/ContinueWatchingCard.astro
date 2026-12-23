@@ -1,6 +1,6 @@
 ---
 import type { ContinueWatchingItem } from "../lib/api";
-import { tmdbImageUrl } from "../lib/api";
+import { jellyfinPosterUrl } from "../lib/api";
 import { episodeHref } from "../lib/episodeHref";
 
 interface Props {
@@ -19,10 +19,9 @@ const sxe =
 const progressPct =
   progress_percent != null ? Math.round(progress_percent * 100) : 0;
 
-const posterSrc = tmdbImageUrl(
-  isEpisode && media.show_poster_path ? media.show_poster_path : media.poster_path,
-  "w500"
-);
+const posterSrc = isEpisode
+  ? jellyfinPosterUrl("series", media.show_tmdb_id, media.show_poster_path || media.poster_path, null, media.show_tvdb_id)
+  : jellyfinPosterUrl("movie", media.tmdb_id, media.poster_path);
 
 const href = episodeHref(media) ?? `/media/${media.type}/${media.tmdb_id}`;
 ---

@@ -50,18 +50,15 @@ Astro.response.headers.set("Cache-Control", "no-store");
     return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function tmdbImageUrl(path, size = 'w500') {
-    if (!path) return null;
-    if (path.startsWith('http://') || path.startsWith('https://')) {
-      const m = /image\.tmdb\.org\/t\/p\/([^/]+)(\/.+)$/.exec(path);
-      if (m) return `/api/proxy/media/image/${m[1]}${m[2]}`;
-      const t = /artworks\.thetvdb\.com(\/.+)$/.exec(path);
-      if (t) return `/api/proxy/media/image/tvdb${t[1]}`;
-      return path;
+  function jellyfinPosterUrl(mediaType, tmdbId, localPath, seasonNumber, tvdbId) {
+    if (localPath && (localPath.startsWith('/media/artwork/') || localPath.startsWith('/media/jellyfin-image/'))) {
+      return `/api/proxy${localPath}`;
     }
-    return `/api/proxy/media/image/${size}${path.startsWith('/') ? path : '/' + path}`;
+    const season = mediaType === 'series' && seasonNumber != null ? `?season_number=${encodeURIComponent(String(seasonNumber))}` : '';
+    if (tmdbId) return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+    if (mediaType === 'series' && tvdbId) return `/api/proxy/media/artwork/series/tvdb/${tvdbId}/jellyfin${season}`;
+    return null;
   }
-
   const TRASH_ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
   const DROP_ICON  = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`;
   const SPIN       = `<svg class="animate-spin" xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10"/></svg>`;
@@ -90,7 +87,9 @@ Astro.response.headers.set("Cache-Control", "no-store");
         : m.show_tvdb_id ? `/show/tvdb/${m.show_tvdb_id}`
         : m.tmdb_id ? `/media/${m.type}/${m.tmdb_id}` : '#';
 
-    const posterSrc = tmdbImageUrl(isEpisode && m.show_poster_path ? m.show_poster_path : m.poster_path, 'w500');
+    const posterSrc = isEpisode
+      ? jellyfinPosterUrl('series', m.show_tmdb_id, m.show_poster_path || m.poster_path, null, m.show_tvdb_id)
+      : jellyfinPosterUrl('movie', m.tmdb_id, m.poster_path);
     const sxe = isEpisode && m.season_number != null && m.episode_number != null
       ? `S${String(m.season_number).padStart(2, '0')}E${String(m.episode_number).padStart(2, '0')}`
       : null;

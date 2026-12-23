@@ -413,6 +413,14 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
     }
     return `/api/proxy/media/image/${size}${path.startsWith('/') ? path : '/' + path}`;
   }
+  function jellyfinPosterUrl(mediaType, tmdbId, localPath, seasonNumber, tvdbId) {
+    if (localPath && (localPath.startsWith('/media/artwork/') || localPath.startsWith('/media/jellyfin-image/'))) return `/api/proxy${localPath}`;
+    const season = mediaType === 'series' && seasonNumber != null ? `?season_number=${encodeURIComponent(String(seasonNumber))}` : '';
+    if (tmdbId) return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+    if (mediaType === 'series' && tvdbId) return `/api/proxy/media/artwork/series/tvdb/${tvdbId}/jellyfin${season}`;
+    return null;
+  }
+
   // --- Edit list ---
   const editModal = document.getElementById('edit-modal');
   const editForm = document.getElementById('edit-form');
@@ -644,7 +652,7 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
       searchResults.classList.remove('hidden');
 
       items.slice(0, 12).forEach(item => {
-        const poster = tmdbImageUrl(item.poster_path, 'w300');
+        const poster = item.type === 'person' ? tmdbImageUrl(item.poster_path, 'w300') : jellyfinPosterUrl(item.type === 'series' ? 'series' : 'movie', item.tmdb_id, item.poster_path, item.season_number, item.tvdb_id);
         const year = item.release_date?.slice(0, 4) || '';
         const isPerson = item.type === 'person';
         const rating = item.user_rating != null ? Number(item.user_rating).toFixed(1) : '';
@@ -709,7 +717,15 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
       ? `/person/${media.tmdb_id}`
       : `/media/${media.type}/${media.tmdb_id}`;
 
-    const poster = tmdbImageUrl(isSeason && media.show_poster_path ? media.show_poster_path : media.poster_path, 'w500');
+    const poster = isPerson
+      ? tmdbImageUrl(media.poster_path, 'w500')
+      : isSeason
+        ? jellyfinPosterUrl('series', media.show_tmdb_id || media.tmdb_id, media.show_poster_path || media.poster_path, media.season_number, media.show_tvdb_id || media.tvdb_id)
+        : isSeries
+          ? jellyfinPosterUrl('series', media.tmdb_id, media.poster_path, null, media.tvdb_id)
+          : media.type === 'episode'
+            ? jellyfinPosterUrl('series', media.show_tmdb_id, media.show_poster_path || media.poster_path, null, media.show_tvdb_id)
+            : jellyfinPosterUrl('movie', media.tmdb_id, media.poster_path);
 
     const rating = media.user_rating != null ? Number(media.user_rating).toFixed(1) : null;
     const year = media.release_date?.slice(0, 4) ?? '';

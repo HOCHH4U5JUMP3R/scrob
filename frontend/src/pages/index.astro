@@ -4,7 +4,7 @@ import MediaRow from "../components/MediaRow.astro";
 import MediaCard from "../components/MediaCard.astro";
 import EpisodeCard from "../components/EpisodeCard.astro";
 import ContinueWatchingCard from "../components/ContinueWatchingCard.astro";
-import { api, type ContinueWatchingItem, type MediaItem, tmdbImageUrl } from "../lib/api";
+import { api, type ContinueWatchingItem, type MediaItem, tmdbImageUrl, jellyfinPosterUrl } from "../lib/api";
 import { formatEpisodesLeft } from "../lib/media-format";
 import { episodeHref } from "../lib/episodeHref";
 
@@ -418,7 +418,9 @@ const discoverBackdropUrl = discoverPick?.backdrop_path
           const year = item.release_date ? item.release_date.slice(0, 4) : null;
           const rating = item.user_rating != null ? Number(item.user_rating).toFixed(1) : null;
           const raw = item.poster_path;
-          const posterUrl = tmdbImageUrl(raw, 'w500');
+          const posterUrl = isSeries
+            ? jellyfinPosterUrl('series', item.tmdb_id, raw, null, item.tvdb_id)
+            : jellyfinPosterUrl('movie', item.tmdb_id, raw);
           const typeLabel = isSeries ? 'Show' : 'Movie';
           const watched = item.watched ?? false;
           const inLibrary = item.in_library ?? false;
@@ -508,7 +510,9 @@ const discoverBackdropUrl = discoverPick?.backdrop_path
                 ? `/show/${item.tmdb_id}`
                 : `/media/${item.type}/${item.tmdb_id}`;
           const raw = isSeries ? (item.backdrop_path ?? item.poster_path) : item.poster_path;
-          const imageUrl = tmdbImageUrl(raw, 'w780');
+          const imageUrl = isSeries
+            ? tmdbImageUrl(raw, 'w780')
+            : jellyfinPosterUrl('movie', item.tmdb_id, raw);
           const sxe = item.season_number != null && item.episode_number != null
             ? `S${String(item.season_number).padStart(2, '0')}E${String(item.episode_number).padStart(2, '0')}`
             : null;
