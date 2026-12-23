@@ -321,7 +321,7 @@ const backdropSrc = tmdbImageUrl(show?.backdrop_path, "w1280");
             {(show.seasons_meta || seasons.map(([k]) => ({ season_number: Number(k.replace("season_","")), name: `Season ${k.replace("season_","")}`, overview: null, poster_path: null, episode_count: 0, air_date: null }))).map((s) => {
                 const seasonNum = s.season_number;
                 const episodes = show.seasons?.[`season_${seasonNum}`] || [];
-                const poster = tmdbImageUrl(s.poster_path || show.poster_path) || s.poster_path || show.poster_path;
+                const poster = jellyfinPosterUrl('series', show.tmdb_id, s.poster_path || show.poster_path, seasonNum);
                 const seasonState = show.season_states?.[seasonNum] ?? { watched: false, in_library: episodes.length > 0, collection_pct: 0, user_rating: null };
                 const episodeRatingValues = episodes
                   .map((episode: any) => episode.user_rating)
