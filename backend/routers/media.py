@@ -5647,6 +5647,139 @@ async def get_jellyfin_artwork(
     )
 
 
+@router.get("/artwork/series/tvdb/{tvdb_id}/jellyfin")
+async def get_tvdb_jellyfin_artwork(
+    tvdb_id: int,
+    season_number: int | None = Query(None, ge=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Serve and persist a TVDB-only show's Jellyfin primary artwork."""
+    target = (
+        await db.execute(select(ShowModel).where(ShowModel.tvdb_id == tvdb_id))
+    ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(404, "Show not found")
+
+    poster_path = target.poster_path if season_number is None else next(
+        (
+            season.get("poster_path")
+            for season in (target.tmdb_data or {}).get("seasons", [])
+            if season.get("season_number") == season_number
+        ),
+        None,
+    )
+    artwork_dir = settings.data_dir / "artwork"
+    local_file = None
+    if poster_path and poster_path.startswith("/media/artwork/"):
+        candidate = artwork_dir / Path(poster_path).name
+        if candidate.is_file():
+            local_file = candidate
+
+    prefix = f"series-tvdb-{tvdb_id}" + (f"-season-{season_number}" if season_number is not None else "")
+    if local_file is None and artwork_dir.exists():
+        matches = sorted(
+            (path for path in artwork_dir.glob(f"{prefix}-*") if path.is_file()),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        if matches:
+            local_file = matches[0]
+
+    if local_file is None:
+        from core import jellyfin as jellyfin_core
+
+        connections = (
+            await db.execute(
+                select(MediaServerConnection).where(
+                    MediaServerConnection.user_id == current_user.id,
+                    MediaServerConnection.type == "jellyfin",
+                )
+            )
+        ).scalars().all()
+
+        for conn in connections:
+            headers = {"Authorization": f'MediaBrowser Token="{conn.token}"'}
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+                response = await client.get(
+                    f"{conn.url.rstrip('/')}/Items",
+                    headers=headers,
+                    params={
+                        "Recursive": "true",
+                        "IncludeItemTypes": "Series",
+                        "AnyProviderIdEquals": f"Tvdb.{tvdb_id}",
+                        "Fields": "ProviderIds",
+                        "Limit": 100,
+                    },
+                )
+                item = next(
+                    (
+                        candidate for candidate in response.json().get("Items", [])
+                        if response.is_success
+                        and jellyfin_core.get_jellyfin_tvdb_id(candidate.get("ProviderIds", {})) == tvdb_id
+                    ),
+                    None,
+                )
+                if not item:
+                    continue
+
+                if season_number is not None:
+                    seasons_response = await client.get(
+                        f"{conn.url.rstrip('/')}/Shows/{item['Id']}/Seasons",
+                        headers=headers,
+                        params={"UserId": conn.server_user_id, "Fields": "IndexNumber,ParentIndexNumber,ImageTags", "Limit": 100},
+                    )
+                    item = next(
+                        (
+                            candidate for candidate in seasons_response.json().get("Items", [])
+                            if seasons_response.is_success
+                            and candidate.get("IndexNumber", candidate.get("ParentIndexNumber")) == season_number
+                        ),
+                        None,
+                    )
+                    if not item:
+                        continue
+
+                image_response = await client.get(
+                    f"{conn.url.rstrip('/')}/Items/{item['Id']}/Images/Primary",
+                    headers=headers,
+                )
+            extension = _detect_artwork_extension(image_response.content) if image_response.is_success else None
+            if not extension:
+                continue
+            try:
+                local_path = _store_artwork(image_response.content, prefix)
+            except (OSError, ValueError) as exc:
+                logger.error("Could not persist TVDB Jellyfin artwork for %s: %s", tvdb_id, exc)
+                continue
+            local_file = artwork_dir / Path(local_path).name
+            if season_number is None:
+                target.poster_path = local_path
+            else:
+                data = dict(target.tmdb_data or {})
+                seasons = [dict(season) for season in data.get("seasons", [])]
+                season = next(
+                    (season for season in seasons if season.get("season_number") == season_number),
+                    {"season_number": season_number},
+                )
+                if season not in seasons:
+                    seasons.append(season)
+                season["poster_path"] = local_path
+                data["seasons"] = seasons
+                target.tmdb_data = data
+            await db.commit()
+            break
+
+    if local_file is None or not local_file.is_file():
+        raise HTTPException(404, "No matching Jellyfin TVDB artwork was found")
+    extension = local_file.suffix.lower().lstrip(".")
+    return FileResponse(
+        local_file,
+        media_type=_ARTWORK_MIME_TYPES.get(extension, "application/octet-stream"),
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
 @router.post("/artwork/{media_type}/{tmdb_id}")
 async def upload_artwork(media_type: str, tmdb_id: int, season_number: int | None = Query(None, ge=0), file: UploadFile = File(...), db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Upload a JPEG, PNG, or WebP poster override for a movie or series."""
