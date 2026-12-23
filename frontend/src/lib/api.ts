@@ -80,15 +80,24 @@ export function jellyfinPosterUrl(
   tmdbId: number | null | undefined,
   localPath?: string | null,
   seasonNumber?: number | null,
+  tvdbId?: number | null,
 ): string | null {
   if (localPath?.startsWith("/media/artwork/") || localPath?.startsWith("/media/jellyfin-image/")) {
     return `/api/proxy${localPath}`;
   }
-  if (!tmdbId) return null;
-  const season = mediaType === "series" && seasonNumber != null
-    ? `?season_number=${encodeURIComponent(String(seasonNumber))}`
-    : "";
-  return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+  if (tmdbId) {
+    const season = mediaType === "series" && seasonNumber != null
+      ? `?season_number=${encodeURIComponent(String(seasonNumber))}`
+      : "";
+    return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+  }
+  if (mediaType === "series" && tvdbId) {
+    const season = seasonNumber != null
+      ? `?season_number=${encodeURIComponent(String(seasonNumber))}`
+      : "";
+    return `/api/proxy/media/artwork/series/tvdb/${tvdbId}/jellyfin${season}`;
+  }
+  return null;
 }
 
 // Shared sub-types
