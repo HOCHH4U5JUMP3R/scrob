@@ -895,22 +895,36 @@ async def get_public_profile(
             order_by=ListItem.added_at,
         ).label("rn")
         poster_col = case(
-            (Media.poster_path.isnot(None), Media.poster_path),
-            else_=ShowAlias.poster_path,
+            (Media.show_id.isnot(None), ShowAlias.poster_path),
+            else_=Media.poster_path,
         ).label("poster")
         inner = (
-            select(ListItem.list_id, poster_col, Media.adult, rn)
+            select(
+                ListItem.list_id, poster_col, Media.adult, Media.media_type,
+                Media.tmdb_id, ShowAlias.tmdb_id.label("show_tmdb_id"),
+                ShowAlias.tvdb_id.label("show_tvdb_id"), rn,
+            )
             .join(Media, ListItem.media_id == Media.id)
-            .outerjoin(ShowAlias, ShowAlias.tmdb_id == Media.tmdb_id)
+            .outerjoin(ShowAlias, ShowAlias.id == Media.show_id)
             .where(ListItem.list_id.in_(list_ids))
         ).subquery()
         posters_q = await db.execute(
-            select(inner.c.list_id, inner.c.poster, inner.c.adult)
+            select(
+                inner.c.list_id, inner.c.poster, inner.c.adult, inner.c.media_type,
+                inner.c.tmdb_id, inner.c.show_tmdb_id, inner.c.show_tvdb_id,
+            )
             .where(inner.c.rn <= 3)
             .where(inner.c.poster.isnot(None))
         )
         for row in posters_q.all():
-            posters_by_list.setdefault(row.list_id, []).append({"url": row.poster, "adult": row.adult})
+            is_episode = getattr(row.media_type, "value", row.media_type) == "episode"
+            posters_by_list.setdefault(row.list_id, []).append({
+                "url": row.poster,
+                "adult": row.adult,
+                "media_type": "series" if is_episode else getattr(row.media_type, "value", row.media_type),
+                "tmdb_id": row.show_tmdb_id if is_episode else row.tmdb_id,
+                "tvdb_id": row.show_tvdb_id if is_episode else None,
+            })
 
     user_lists = [
         {
