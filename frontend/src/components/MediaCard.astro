@@ -35,9 +35,9 @@ const localPoster = (isEpisode || isSeason) && item.show_poster_path ? item.show
 const posterPath = isPerson || isCollection
   ? tmdbImageUrl(localPoster, "w500")
   : isEpisode
-    ? jellyfinPosterUrl("series", item.show_tmdb_id, localPoster)
+    ? jellyfinPosterUrl("series", item.show_tmdb_id, localPoster, null, item.show_tvdb_id)
     : item.type === "series"
-      ? jellyfinPosterUrl("series", item.tmdb_id, localPoster, item.season_number)
+      ? jellyfinPosterUrl("series", item.tmdb_id, localPoster, item.season_number, item.tvdb_id)
       : jellyfinPosterUrl("movie", item.tmdb_id, localPoster);
 
 const showActionBar = !isPerson && !isCollection && !!user;
