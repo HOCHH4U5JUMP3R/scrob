@@ -72,6 +72,25 @@ async function del<T>(path: string, token?: string): Promise<T> {
   return request<T>(path, "DELETE", undefined, undefined, token);
 }
 
+
+// Library posters must come from Jellyfin (or an explicit local artwork
+// override). Discover intentionally continues to use tmdbImageUrl().
+export function jellyfinPosterUrl(
+  mediaType: "movie" | "series",
+  tmdbId: number | null | undefined,
+  localPath?: string | null,
+  seasonNumber?: number | null,
+): string | null {
+  if (localPath?.startsWith("/media/artwork/") || localPath?.startsWith("/media/jellyfin-image/")) {
+    return `/api/proxy${localPath}`;
+  }
+  if (!tmdbId) return null;
+  const season = mediaType === "series" && seasonNumber != null
+    ? `?season_number=${encodeURIComponent(String(seasonNumber))}`
+    : "";
+  return `/api/proxy/media/artwork/${mediaType}/${tmdbId}/jellyfin${season}`;
+}
+
 // Shared sub-types
 
 export interface CastMember {
