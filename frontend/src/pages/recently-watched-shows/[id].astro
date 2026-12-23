@@ -1,7 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import Pagination from "../../components/Pagination.astro";
-import { api, type ProfileWatchedItem, tmdbImageUrl } from "../../lib/api";
+import { api, type ProfileWatchedItem, jellyfinPosterUrl } from "../../lib/api";
 
 export const prerender = false;
 
@@ -39,8 +39,8 @@ if (!accessError) {
   }
 }
 
-function backdropUrl(path: string | null): string | null {
-  return tmdbImageUrl(path, "w500");
+function posterUrl(item: ProfileWatchedItem): string | null {
+  return jellyfinPosterUrl("series", item.show_tmdb_id, item.show_poster_path || item.poster_path, null, item.show_tvdb_id);
 }
 
 function mediaUrl(type: string, tmdbId: number): string {
@@ -95,7 +95,7 @@ function timeAgo(dateStr: string): string {
       ) : (
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
           {data.results.map((item) => {
-            const thumb = backdropUrl(item.poster_path);
+            const thumb = posterUrl(item);
             // Whole-show link (not season/episode-specific), so no
             // EpisodeOrderMapping translation needed - just fall back to the
             // TVDB id when there's no TMDB one (#186). show/[id].astro itself
