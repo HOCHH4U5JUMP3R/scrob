@@ -5598,6 +5598,22 @@ async def get_tvdb_jellyfin_artwork(
         )
         if matches:
             local_file = matches[0]
+            poster_path = f"/media/artwork/{local_file.name}"
+            if season_number is None:
+                target.poster_path = poster_path
+            else:
+                data = dict(target.tmdb_data or {})
+                seasons = [dict(season) for season in data.get("seasons", [])]
+                season = next(
+                    (season for season in seasons if season.get("season_number") == season_number),
+                    {"season_number": season_number},
+                )
+                if season not in seasons:
+                    seasons.append(season)
+                season["poster_path"] = poster_path
+                data["seasons"] = seasons
+                target.tmdb_data = data
+            await db.commit()
 
     if local_file is None:
         from core import jellyfin as jellyfin_core
