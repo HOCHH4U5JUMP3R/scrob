@@ -10,7 +10,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, Query, HTTPException, Request, UploadFile, File
-from fastapi.responses import StreamingResponse, Response
+from fastapi.responses import StreamingResponse, Response, FileResponse
 from starlette.background import BackgroundTask
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, and_, delete, func, cast as sa_cast, Text, text
@@ -5558,6 +5558,93 @@ async def refresh_artwork_from_jellyfin(
             await db.commit()
             return {"poster_path": poster_path}
     raise HTTPException(404, "No matching item with a Jellyfin cover image was found")
+
+
+@router.get("/artwork/{media_type}/{tmdb_id}/jellyfin")
+async def get_jellyfin_artwork(
+    media_type: str,
+    tmdb_id: int,
+    season_number: int | None = Query(None, ge=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Serve the local Jellyfin primary image, fetching and persisting it on first use.
+
+    This endpoint deliberately has no TMDB/TVDB image fallback. A missing
+    Jellyfin image stays missing rather than silently showing external artwork.
+    Explicitly uploaded or previously selected local artwork remains intact.
+    """
+    if media_type not in {"movie", "series"} or (season_number is not None and media_type != "series"):
+        raise HTTPException(400, "Artwork is only available for movies or series")
+
+    target = (
+        (await db.execute(
+            select(Media).where(Media.tmdb_id == tmdb_id, Media.media_type == MediaType.movie)
+        )).scalar_one_or_none()
+        if media_type == "movie"
+        else (await db.execute(select(ShowModel).where(ShowModel.tmdb_id == tmdb_id))).scalar_one_or_none()
+    )
+    if not target:
+        raise HTTPException(404, "Media not found")
+
+    prefix = f"{media_type}-{tmdb_id}" + (f"-season-{season_number}" if season_number is not None else "")
+    poster_path = target.poster_path if season_number is None else next(
+        (
+            season.get("poster_path")
+            for season in (target.tmdb_data or {}).get("seasons", [])
+            if season.get("season_number") == season_number
+        ),
+        None,
+    )
+
+    artwork_dir = settings.data_dir / "artwork"
+    local_file = None
+    if poster_path and poster_path.startswith("/media/artwork/"):
+        candidate = artwork_dir / Path(poster_path).name
+        if candidate.is_file():
+            local_file = candidate
+
+    # A previous request may have written the file just before the DB commit
+    # failed, or the database may still contain an older external poster URL.
+    if local_file is None and artwork_dir.exists():
+        matches = sorted(
+            (path for path in artwork_dir.glob(f"{prefix}-*") if path.is_file()),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        if matches:
+            local_file = matches[0]
+            poster_path = f"/media/artwork/{local_file.name}"
+            if season_number is None:
+                target.poster_path = poster_path
+            else:
+                data = dict(target.tmdb_data or {})
+                seasons = [dict(season) for season in data.get("seasons", [])]
+                season = next(
+                    (season for season in seasons if season.get("season_number") == season_number),
+                    {"season_number": season_number},
+                )
+                if season not in seasons:
+                    seasons.append(season)
+                season["poster_path"] = poster_path
+                data["seasons"] = seasons
+                target.tmdb_data = data
+            await db.commit()
+
+    if local_file is None:
+        result = await refresh_artwork_from_jellyfin(
+            media_type, tmdb_id, season_number, db, current_user
+        )
+        local_file = artwork_dir / Path(result["poster_path"]).name
+
+    if not local_file.is_file():
+        raise HTTPException(404, "Jellyfin artwork not found")
+    extension = local_file.suffix.lower().lstrip(".")
+    return FileResponse(
+        local_file,
+        media_type=_ARTWORK_MIME_TYPES.get(extension, "application/octet-stream"),
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 
 @router.post("/artwork/{media_type}/{tmdb_id}")
